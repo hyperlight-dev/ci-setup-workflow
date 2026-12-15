@@ -83,8 +83,8 @@ runs:
               trap 'rm -f "$apt_log"' EXIT
 
               wait_for_apt_lock() {
-                local status
-                while true; do
+                local status remaining deadline=$((SECONDS + 600))
+                while (( SECONDS < deadline )); do
                   if "$@" 2>&1 | tee "$apt_log"; then
                     return 0
                   else
@@ -93,17 +93,24 @@ runs:
                   if ! grep -Eq '^E: Could not get lock .*([Rr]esource temporarily unavailable|held by process)' "$apt_log"; then
                     return "$status"
                   fi
+                  remaining=$((deadline - SECONDS))
+                  if (( remaining <= 0 )); then
+                    break
+                  fi
                   echo "Waiting for the package manager lock..."
-                  sleep 5
+                  sleep "$((remaining < 5 ? remaining : 5))"
                 done
+                echo "::error::Timed out after 600 seconds retrying APT lock conflicts." >&2
+                # Stop the step even when this function is called in the fallback condition.
+                exit 1
               }
 
-              wait_for_apt_lock sudo apt-get update
+              wait_for_apt_lock sudo env LC_ALL=C apt-get update
               # A stalled mirror can otherwise hang the job until its timeout.
-              if ! wait_for_apt_lock sudo timeout 600 apt-get -o Acquire::Retries=3 install -y clang-23 lld-23; then
+              if ! wait_for_apt_lock sudo env LC_ALL=C timeout 600 apt-get -o Acquire::Retries=3 install -y clang-23 lld-23; then
                 wget https://apt.llvm.org/llvm.sh
                 chmod +x ./llvm.sh
-                wait_for_apt_lock sudo ./llvm.sh 23
+                wait_for_apt_lock sudo env LC_ALL=C ./llvm.sh 23
               fi
             fi
             export PATH="/usr/lib/llvm-23/bin:$PATH"

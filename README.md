@@ -57,6 +57,11 @@ Homebrew at `$HOME/.homebrew` without changing the system Homebrew.
 The Rust setup action installs rustup when missing and Bash through Homebrew
 on macOS.
 
+On Ubuntu, APT lock conflicts are retried every five seconds for up to ten
+minutes per command, including in the fallback LLVM installer. Lock-wait
+expiry fails the step without trying another installer. Lock files and
+the processes holding them are left untouched.
+
 On Mariner, clang 23 and lld 23 must already be installed and on `PATH`.
 Setup fails if either is missing or has a different major version; it does
 not attempt to install LLVM.
