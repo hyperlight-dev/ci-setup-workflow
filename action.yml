@@ -54,22 +54,16 @@ runs:
 
     ### Linux setup ###
 
-    - name: Install clang-tools (Linux mariner)
+    - name: Check clang-tools (Linux mariner)
       if: ${{ (runner.os == 'Linux') }}
       run: |
         if command -v dnf > /dev/null 2>&1; then
-          if command -v clang > /dev/null 2>&1; then
-            echo "clang already installed"
+          if clang --version 2>/dev/null | grep -Eq 'clang version 23\.' &&
+             ld.lld --version 2>/dev/null | grep -Eq '^LLD 23\.'; then
+            echo "clang 23 and lld 23 already installed"
           else
-            sudo dnf remove clang -y || true
-            sudo dnf install clang -y
-            sudo dnf install clang-tools-extra -y
-          fi
-          if command -v ld.lld > /dev/null 2>&1; then
-            echo "lld already installed"
-          else
-            sudo dnf remove lld -y || true
-            sudo dnf install lld -y
+            echo "::error::Mariner requires preinstalled clang 23 and lld 23; automatic LLVM installation is not supported." >&2
+            exit 1
           fi
           clang --version
           ld.lld --version
@@ -85,12 +79,38 @@ runs:
             echo "clang 23 and lld 23 already installed"
           else
             if [ ! -x /usr/lib/llvm-23/bin/clang ] || [ ! -x /usr/lib/llvm-23/bin/ld.lld ]; then
-              sudo apt-get update
+              apt_log=$(mktemp)
+              trap 'rm -f "$apt_log"' EXIT
+
+              wait_for_apt_lock() {
+                local status remaining deadline=$((SECONDS + 600))
+                while (( SECONDS < deadline )); do
+                  if "$@" 2>&1 | tee "$apt_log"; then
+                    return 0
+                  else
+                    status=$?
+                  fi
+                  if ! grep -Eq '^E: Could not get lock .*([Rr]esource temporarily unavailable|held by process)' "$apt_log"; then
+                    return "$status"
+                  fi
+                  remaining=$((deadline - SECONDS))
+                  if (( remaining <= 0 )); then
+                    break
+                  fi
+                  echo "Waiting for the package manager lock..."
+                  sleep "$((remaining < 5 ? remaining : 5))"
+                done
+                echo "::error::Timed out after 600 seconds retrying APT lock conflicts." >&2
+                # Stop the step even when this function is called in the fallback condition.
+                exit 1
+              }
+
+              wait_for_apt_lock sudo env LC_ALL=C apt-get update
               # A stalled mirror can otherwise hang the job until its timeout.
-              if ! sudo timeout 600 apt-get -o Acquire::Retries=3 install -y clang-23 lld-23; then
+              if ! wait_for_apt_lock sudo env LC_ALL=C timeout 600 apt-get -o Acquire::Retries=3 install -y clang-23 lld-23; then
                 wget https://apt.llvm.org/llvm.sh
                 chmod +x ./llvm.sh
-                sudo ./llvm.sh 23
+                wait_for_apt_lock sudo env LC_ALL=C ./llvm.sh 23
               fi
             fi
             export PATH="/usr/lib/llvm-23/bin:$PATH"
